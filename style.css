@@ -1,4 +1,3 @@
-
 body {
     margin: 0;
     padding: 0;
@@ -8,13 +7,11 @@ body {
     align-items: center;
     min-height: 100vh;
 }
-
 #game {
     display: flex;
     justify-content: center;
     align-items: center;
 }
-
 canvas {
     display: block;
     image-rendering: pixelated;
