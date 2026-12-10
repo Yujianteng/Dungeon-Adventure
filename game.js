@@ -185,7 +185,7 @@ const TEXT = {
         music: "音乐", sfx: "音效", back: "返回",
         help: "WASD / 方向键 移动    鼠标左键 攻击1    鼠标右键 攻击2（火焰斩）    1/2/3 使用药水    Q 大招",
         ult: "大招", ultOn: "机甲形态！", waveWord: "波",
-        loginRegister: "登录/注册", login: "登录", register: "注册", logout: "退出登录",
+        loginRegister: "登录/注册", login: "登录", register: "注册", logout: "退出账号",
         email: "邮箱", password: "密码", loggedInAs: "已登录：{email}",
         fillAll: "请输入邮箱和密码", wait: "请稍候…",
         loginOk: "登录成功！", registerOk: "注册成功！请到邮箱点击验证链接，再回来登录",
@@ -196,6 +196,7 @@ const TEXT = {
         noServer: "无法连接到服务器", authError: "出错了：{msg}",
         username: "用户名", badUsername: "用户名要 3~16 个字符，只能用字母、数字、下划线或汉字",
         usernameTaken: "这个用户名已经被用了", best: "最高纪录：第 {wave} 波，击杀 {kills}",
+        playTime: "游戏时间", totalKills: "总击杀数", bestKills: "单局最高击杀数", bestWave: "最高波数",
         wave: "第 {wave} 波    击杀：{kills}",
         atk1: "攻击1", atk2: "攻击2",
         gameOver: "GAME OVER", restart: "重新开始", toMenu: "返回主页面", resume: "继续游戏",
@@ -226,6 +227,7 @@ const TEXT = {
         noServer: "Cannot reach the server", authError: "Error: {msg}",
         username: "Username", badUsername: "Username must be 3-16 characters: letters, numbers, underscores or Chinese characters",
         usernameTaken: "This username is already taken", best: "Best: Wave {wave}, Kills {kills}",
+        playTime: "Play time", totalKills: "Total kills", bestKills: "Best kills in a run", bestWave: "Best wave",
         wave: "Wave {wave}    Kills: {kills}",
         atk1: "Atk 1", atk2: "Atk 2",
         gameOver: "GAME OVER", restart: "Restart", toMenu: "Main Menu", resume: "Resume",
@@ -256,6 +258,7 @@ const TEXT = {
         noServer: "No se puede conectar con el servidor", authError: "Error: {msg}",
         username: "Usuario", badUsername: "El usuario debe tener 3-16 caracteres: letras, números, guiones bajos o caracteres chinos",
         usernameTaken: "Este nombre de usuario ya está en uso", best: "Mejor: Oleada {wave}, Kills {kills}",
+        playTime: "Tiempo de juego", totalKills: "Kills totales", bestKills: "Máx. kills en una partida", bestWave: "Oleada máxima",
         wave: "Oleada {wave}    Kills: {kills}",
         atk1: "Atq 1", atk2: "Atq 2",
         gameOver: "FIN DEL JUEGO", restart: "Reiniciar", toMenu: "Menú principal", resume: "Continuar",
@@ -370,8 +373,11 @@ async function loadUser(scene) {
 
         // 存档
         const progress = (save.data && save.data.level_progress) || {};
-        reg.set("bestWave", progress.best_wave || 0);
-        reg.set("bestKills", progress.best_kills || 0);
+        // 统计：最高波数、单局最高击杀、总击杀、游戏时间（秒）、各角色玩过几局
+        reg.set("stats", Object.assign(
+            { best_wave: 0, best_kills: 0, total_kills: 0, play_seconds: 0, character_uses: {} },
+            progress
+        ));
         reg.set("unlockedCharacters",
             (save.data && Array.isArray(save.data.unlocked_characters) && save.data.unlocked_characters.length > 0)
                 ? save.data.unlocked_characters
@@ -405,30 +411,50 @@ function scheduleSettingsSave(scene) {
     }, 700);
 }
 
-// 一局结束：如果最高波数或最高击杀被刷新，就存到云端。返回最新的最高纪录
-function saveProgress(scene, wave, kills) {
+// 一局结束（死亡，或者从暂停菜单回主页面）：把这一局累加进统计，存到云端
+// run = { wave, kills, seconds, character }；返回最新的统计，没登录就返回 null
+// 统计都放在 game_saves.level_progress 这一列（jsonb）里，不需要改表
+function saveProgress(scene, run) {
     const reg = scene.registry;
-    const best = {
-        wave: Math.max(reg.get("bestWave") || 0, wave),
-        kills: Math.max(reg.get("bestKills") || 0, kills)
-    };
-    const improved = best.wave > (reg.get("bestWave") || 0) || best.kills > (reg.get("bestKills") || 0);
-    reg.set("bestWave", best.wave);
-    reg.set("bestKills", best.kills);
-
     const sb = getSupabase();
-    // 云端数据还没读完时不要存，免得用一个偏低的纪录盖掉云端的高纪录
-    if (sb && reg.get("userId") && reg.get("cloudFor") === reg.get("userId") && improved) {
-        sb.from("game_saves").upsert({
-            user_id: reg.get("userId"),
-            unlocked_characters: reg.get("unlockedCharacters") || CHARACTERS.map(c => c.id),
-            level_progress: { best_wave: best.wave, best_kills: best.kills },
-            updated_at: new Date().toISOString()
-        }).then(({ error }) => {
-            if (error) console.warn("保存存档失败：", error.message);
-        });
-    }
-    return best;
+
+    // 没登录、或者云端数据还没读完（免得用偏低的数字盖掉云端的纪录）：不存
+    if (!sb || !reg.get("userId") || reg.get("cloudFor") !== reg.get("userId")) return null;
+
+    const old = reg.get("stats") || {};
+    if (run.seconds < 1 && run.kills === 0) return old;      // 一开局就退出的不算
+
+    const uses = Object.assign({}, old.character_uses);
+    uses[run.character] = (uses[run.character] || 0) + 1;
+
+    const stats = Object.assign({}, old, {
+        best_wave: Math.max(old.best_wave || 0, run.wave),
+        best_kills: Math.max(old.best_kills || 0, run.kills),
+        total_kills: (old.total_kills || 0) + run.kills,
+        play_seconds: (old.play_seconds || 0) + run.seconds,
+        character_uses: uses
+    });
+    reg.set("stats", stats);
+
+    sb.from("game_saves").upsert({
+        user_id: reg.get("userId"),
+        unlocked_characters: reg.get("unlockedCharacters") || CHARACTERS.map(c => c.id),
+        level_progress: stats,
+        updated_at: new Date().toISOString()
+    }).then(({ error }) => {
+        if (error) console.warn("保存存档失败：", error.message);
+    });
+    return stats;
+}
+
+// 秒数 -> 01:23:45
+function formatTime(totalSeconds) {
+    const sec = Math.max(0, Math.floor(totalSeconds));
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const ss = sec % 60;
+    const pad = (n) => String(n).padStart(2, "0");
+    return pad(h) + ":" + pad(m) + ":" + pad(ss);
 }
 
 // 主页面右上角按钮上的字：没登录 = “登录/注册”，登录了 = 邮箱 @ 前面的名字
@@ -462,6 +488,15 @@ class MenuScene extends Phaser.Scene {
 
     constructor() {
         super("MenuScene");
+    }
+
+    // 账号窗口里要显示角色的画，所以先把角色精灵图加载好
+    preload() {
+        CHARACTERS.forEach(c => {
+            if (!this.textures.exists(c.texture)) {
+                this.load.spritesheet(c.texture, c.file, { frameWidth: 64, frameHeight: 64 });
+            }
+        });
     }
 
     create() {
@@ -506,7 +541,11 @@ class MenuScene extends Phaser.Scene {
 
         // 右上角：账号按钮（没登录显示“登录/注册”，登录了显示名字）
         const authBtn = createButton(this, 1070, 105, 280, 60, authLabel(this), () => {
-            this.scene.start("AuthScene");
+            if (this.registry.get("userEmail")) {
+                this.openProfile();                  // 登录了：弹出账号窗口
+            } else {
+                this.scene.start("AuthScene");       // 没登录：去登录/注册
+            }
         }, 24);
         // 再向 Supabase 确认一次登录状态（刷新网页后会自动恢复），变了就更新按钮上的字
         loadUser(this).then((info) => {
@@ -517,6 +556,100 @@ class MenuScene extends Phaser.Scene {
                 authBtn.text.setText(authLabel(this));
             }
         });
+    }
+
+    // ---------- 账号窗口（灰色，叠在主页面上）----------
+    openProfile() {
+
+        if (this.profileObjs) return;
+        const objs = this.profileObjs = [];
+        const D = 200;                                  // 比主页面所有东西都高
+        const reg = this.registry;
+        const stats = Object.assign(
+            { best_wave: 0, best_kills: 0, total_kills: 0, play_seconds: 0, character_uses: {} },
+            reg.get("stats") || {}
+        );
+
+        // 半透明黑色背景：点窗口外面就关闭，同时挡住下面的按钮
+        const overlay = this.add.rectangle(640, 360, 1280, 720, 0x000000, 0.6)
+            .setDepth(D).setInteractive();
+        overlay.on("pointerup", () => this.closeProfile());
+        objs.push(overlay);
+
+        // 灰色窗口（也设成可点击，这样点窗口里面不会被当成点了外面）
+        const win = this.add.rectangle(640, 360, 960, 540, BOX_COLOR)
+            .setStrokeStyle(6, BOX_BORDER).setDepth(D + 1).setInteractive();
+        objs.push(win);
+
+        // 右上角关闭键
+        const close = createButton(this, 1090, 120, 50, 50, "✕", () => this.closeProfile(), 24, D + 2);
+        objs.push(close.box, close.text);
+
+        // 中间上方：玩家名字
+        const name = reg.get("username") || (reg.get("userEmail") || "").split("@")[0];
+        objs.push(this.add.text(640, 135, name, {
+            fontFamily: UI_FONT, fontSize: "44px", color: "#ffe28a",
+            stroke: "#000000", strokeThickness: 6
+        }).setOrigin(0.5).setDepth(D + 2));
+
+        // 左边：四条记录（深一点的灰色条，标题靠左，数字靠右）
+        const rows = [
+            [t(this, "playTime"),   formatTime(stats.play_seconds)],
+            [t(this, "totalKills"), String(stats.total_kills)],
+            [t(this, "bestKills"),  String(stats.best_kills)],
+            [t(this, "bestWave"),   String(stats.best_wave)]
+        ];
+        rows.forEach((r, i) => {
+            const y = 240 + i * 78;
+            objs.push(this.add.rectangle(410, y, 480, 62, 0x4a4f5b)
+                .setStrokeStyle(4, BOX_BORDER).setDepth(D + 2));
+            objs.push(this.add.text(190, y, r[0], {
+                fontFamily: UI_FONT, fontSize: "26px", color: "#ffffff"
+            }).setOrigin(0, 0.5).setDepth(D + 3));
+            objs.push(this.add.text(630, y, r[1], {
+                fontFamily: UI_FONT, fontSize: "28px", color: "#ffe28a"
+            }).setOrigin(1, 0.5).setDepth(D + 3));
+        });
+
+        // 右边：最常用的角色（玩过的局数最多的）。还没玩过就显示第一个角色
+        let favorite = CHARACTERS[0];
+        let most = -1;
+        CHARACTERS.forEach(c => {
+            const n = (stats.character_uses && stats.character_uses[c.id]) || 0;
+            if (n > most) { most = n; favorite = c; }
+        });
+
+        // 黑色边框的画框
+        objs.push(this.add.rectangle(900, 345, 250, 250, 0x303b35)
+            .setStrokeStyle(8, 0x000000).setDepth(D + 2));
+        objs.push(this.add.image(900, 352, favorite.texture, favorite.frame)
+            .setScale(3.6).setDepth(D + 3));
+        // 角色头上写角色名
+        objs.push(this.add.text(900, 195, favorite.name[getLang(this)] || favorite.name.zh, {
+            fontFamily: UI_FONT, fontSize: "34px", color: "#ffe28a",
+            stroke: "#000000", strokeThickness: 6
+        }).setOrigin(0.5).setDepth(D + 2));
+
+        // 最底下：退出账号
+        const out = createButton(this, 640, 575, 320, 64, t(this, "logout"), async () => {
+            const sb = getSupabase();
+            try { if (sb) await sb.auth.signOut(); } catch (e) {}
+            ["userEmail", "userId", "username", "cloudFor", "stats"].forEach(k => reg.set(k, null));
+            this.closeProfile();
+            this.scene.restart();                    // 主页面按钮变回“登录/注册”
+        }, 28, D + 2);
+        objs.push(out.box, out.text);
+
+        // ESC 也能关
+        this.profileEsc = () => this.closeProfile();
+        this.input.keyboard.on("keydown-ESC", this.profileEsc);
+    }
+
+    closeProfile() {
+        if (!this.profileObjs) return;
+        this.profileObjs.forEach(o => o.destroy());
+        this.profileObjs = null;
+        this.input.keyboard.off("keydown-ESC", this.profileEsc);
     }
 
     quitGame() {
@@ -537,7 +670,7 @@ class MenuScene extends Phaser.Scene {
 const CHARACTERS = [
     {
         id: "liuying",
-        name: { zh: "流萤", en: "Firefly", es: "Firefly" },   // 各语言的名字
+        name: { zh: "流萤", en: "Firefly", es: "Luciérnaga" },   // 各语言的名字
         texture: "player",                                    // 用哪张精灵图
         file: "assets/player/player_spritesheet_with_attack.png",
         slash: "slash",                                       // 普通攻击的剑气特效
@@ -670,7 +803,7 @@ class AuthScene extends Phaser.Scene {
         createButton(this, 640, 480, 340, 74, t(this, "logout"), async () => {
             const sb = getSupabase();
             try { if (sb) await sb.auth.signOut(); } catch (e) {}
-            ["userEmail", "userId", "username", "cloudFor"].forEach(k => this.registry.set(k, null));
+            ["userEmail", "userId", "username", "cloudFor", "stats"].forEach(k => this.registry.set(k, null));
             this.scene.restart();
         });
 
@@ -1103,6 +1236,7 @@ class GameScene extends Phaser.Scene {
         this.gameOver = false;
         this.paused = false;           // 是否处于暂停菜单
         this.pauseObjects = [];        // 暂停菜单里的界面元素
+        this.runSaved = false;         // 这一局的数据是不是已经存过了
         this.wave = 1;
         this.enemyCount = 3;           // 第 1 波 3 个敌人
         this.enemyAddChance = 0.1;     // 第 2 波：10% 的概率比上一波多 1 个敌人
@@ -2314,10 +2448,11 @@ class GameScene extends Phaser.Scene {
 
         createLabelBox(this, 640, 190, 460, 100, t(this, "gameOver"), 52, "#ff7788");
 
-        // 登录了的话：存最高纪录，并显示出来
-        if (this.registry.get("userId")) {
-            const best = saveProgress(this, this.wave, this.kills);
-            createLabelBox(this, 640, 262, 620, 50, t(this, "best", { wave: best.wave, kills: best.kills }), 24);
+        // 登录了的话：存这一局的数据，并显示最高纪录
+        const stats = this.finishRun();
+        if (stats) {
+            createLabelBox(this, 640, 262, 620, 50,
+                t(this, "best", { wave: stats.best_wave, kills: stats.best_kills }), 24);
         }
 
         createButton(this, 640, 340, 340, 74, t(this, "restart"), () => {
@@ -2580,7 +2715,20 @@ class GameScene extends Phaser.Scene {
         this.tweens.resumeAll();
     }
 
+    // 这一局结束：把波数、击杀、游戏时间、用的角色记进账号（只存一次）
+    finishRun() {
+        if (this.runSaved) return null;
+        this.runSaved = true;
+        return saveProgress(this, {
+            wave: this.wave,
+            kills: this.kills,
+            seconds: Math.round(this.gameTime / 1000),
+            character: this.charDef.id
+        });
+    }
+
     leaveToMenu() {
+        this.finishRun();                // 中途从暂停菜单退出也要记
         this.unfreeze();
         this.paused = false;
         this.scene.start("MenuScene");
