@@ -357,6 +357,7 @@ async function loadUser(scene) {
             reg.set("userId", null);
             reg.set("username", null);
             reg.set("cloudFor", null);
+            reg.set("isAdmin", false);
             return result;
         }
 
@@ -366,11 +367,15 @@ async function loadUser(scene) {
         if (reg.get("cloudFor") === user.id) return result;   // 这次登录已经读过了
 
         // 三张表一起读
-        const [prof, sett, save] = await Promise.all([
+        const [prof, sett, save, adm] = await Promise.all([
             sb.from("profiles").select("username").eq("id", user.id).maybeSingle(),
             sb.from("player_settings").select("*").eq("user_id", user.id).maybeSingle(),
-            sb.from("game_saves").select("*").eq("user_id", user.id).maybeSingle()
+            sb.from("game_saves").select("*").eq("user_id", user.id).maybeSingle(),
+            sb.from("admins").select("user_id").eq("user_id", user.id).maybeSingle()
         ]);
+
+        // 管理员：admins 表里有自己这一行才是（表不存在或查询出错都当作不是）
+        reg.set("isAdmin", !adm.error && !!adm.data);
 
         // 用户名：老账号可能还没有资料，补建一个
         let username = prof.data ? prof.data.username : null;
@@ -657,7 +662,7 @@ class MenuScene extends Phaser.Scene {
         const out = createButton(this, 640, 575, 320, 64, t(this, "logout"), async () => {
             const sb = getSupabase();
             try { if (sb) await sb.auth.signOut(); } catch (e) {}
-            ["userEmail", "userId", "username", "cloudFor", "stats"].forEach(k => reg.set(k, null));
+            ["userEmail", "userId", "username", "cloudFor", "stats", "isAdmin"].forEach(k => reg.set(k, null));
             this.closeProfile();
             this.scene.restart();                    // 主页面按钮变回“登录/注册”
         }, 28, D + 2);
@@ -693,7 +698,7 @@ class MenuScene extends Phaser.Scene {
 const CHARACTERS = [
     {
         id: "liuying",
-        name: { zh: "流萤", en: "Firefly", es: "Firefly" },   // 各语言的名字
+        name: { zh: "流萤", en: "Firefly", es: "Luciérnaga" },   // 各语言的名字
         texture: "player",                                    // 用哪张精灵图
         file: "assets/player/player_spritesheet_with_attack.png",
         slash: "slash",                                       // 普通攻击的剑气特效
@@ -826,7 +831,7 @@ class AuthScene extends Phaser.Scene {
         createButton(this, 640, 480, 340, 74, t(this, "logout"), async () => {
             const sb = getSupabase();
             try { if (sb) await sb.auth.signOut(); } catch (e) {}
-            ["userEmail", "userId", "username", "cloudFor", "stats"].forEach(k => this.registry.set(k, null));
+            ["userEmail", "userId", "username", "cloudFor", "stats", "isAdmin"].forEach(k => this.registry.set(k, null));
             this.scene.restart();
         });
 
@@ -1454,6 +1459,18 @@ class GameScene extends Phaser.Scene {
             color: "#ffe28a"
         }).setDepth(30);
 
+        // 管理员测试功能（只有 admins 表里的账号才有，按 F2 打开面板）
+        this.isAdmin = !!this.registry.get("isAdmin");
+        this.admin = { god: false, infEnergy: false, infUlt: false };
+        this.adminUsed = false;            // 用过任何管理员功能的这一局，不记进账号的统计
+        this.adminObjs = null;
+        if (this.isAdmin) {
+            this.add.text(20, 106, "ADMIN  (F2)", {
+                fontFamily: UI_FONT, fontSize: "16px", color: "#ff9a3c"
+            }).setDepth(30);
+            this.input.keyboard.on("keydown-F2", () => this.toggleAdminPanel());
+        }
+
         this.updateUI();
         this.createSkillHud();
         this.createUltHud();
@@ -1642,6 +1659,9 @@ class GameScene extends Phaser.Scene {
         });
 
         // ---------- 燃烧效果 + 技能冷却显示 + 掉落物吸附 ----------
+        if (this.admin && this.admin.infEnergy && this.ultDef && !this.ultActive) {
+            this.ultEnergy = this.ultCost;               // 管理员：能量永远是满的
+        }
         this.updateBurning();
         this.updateSkillHud();
         this.updateUltHud();
@@ -2465,6 +2485,7 @@ class GameScene extends Phaser.Scene {
 
         const now = this.gameTime;
         if (now < this.invincibleUntil || this.gameOver) return;
+        if (this.admin && this.admin.god) return;        // 管理员：无敌
 
         this.playerHP -= 1;
         this.invincibleUntil = now + 1000;
@@ -2621,6 +2642,7 @@ class GameScene extends Phaser.Scene {
     // 每打完一波调用一次：数满 3 波就变回来
     countUltWave() {
         if (!this.ultActive) return;
+        if (this.admin && this.admin.infUlt) return;     // 管理员：大招不会结束
         this.ultWavesLeft -= 1;
         if (this.ultWavesLeft <= 0) {
             this.ultActive = false;
@@ -2709,6 +2731,92 @@ class GameScene extends Phaser.Scene {
 
 
     // =========================
+    // 8.4 管理员测试面板（F2）
+    // =========================
+
+    toggleAdminPanel() {
+        if (!this.isAdmin) return;
+        if (this.adminObjs) this.closeAdminPanel(); else this.openAdminPanel();
+    }
+
+    closeAdminPanel() {
+        if (!this.adminObjs) return;
+        this.adminObjs.forEach(o => o.destroy());
+        this.adminObjs = null;
+    }
+
+    openAdminPanel() {
+
+        const objs = this.adminObjs = [];
+        const D = 500;
+        const onOff = (v) => v ? "开" : "关";
+
+        // 每一项：label() 返回按钮上的字，run() 是点击后做的事
+        const items = [
+            { label: () => "无敌：" + onOff(this.admin.god),
+              run: () => { this.admin.god = !this.admin.god; } },
+            { label: () => "无限能量：" + onOff(this.admin.infEnergy),
+              run: () => { this.admin.infEnergy = !this.admin.infEnergy; } },
+            { label: () => "大招不结束：" + onOff(this.admin.infUlt),
+              run: () => { this.admin.infUlt = !this.admin.infUlt; } },
+            { label: () => "能量充满",
+              run: () => { if (this.ultDef) this.ultEnergy = this.ultCost; } },
+            { label: () => "回满血",
+              run: () => { this.playerHP = this.playerMaxHP; this.updateUI(); } },
+            { label: () => "金币 +100",
+              run: () => {
+                  this.registry.set("coins", this.registry.get("coins") + 100);
+                  this.coinHud.refresh();
+              } },
+            { label: () => "药水各 3 瓶（随机 3 种）",
+              run: () => {
+                  this.potionSlots = [null, null, null];
+                  Phaser.Utils.Array.Shuffle(POTION_TYPES.slice()).slice(0, 3)
+                      .forEach(type => { for (let i = 0; i < 3; i++) this.addPotion(type); });
+              } },
+            { label: () => "刷一只精英怪",
+              run: () => { this.spawnEnemy(true); } },
+            { label: () => "清空敌人（触发下一波或商店）",
+              run: () => { this.enemies.getChildren().slice().forEach(e => this.killEnemy(e)); } },
+            { label: () => "跳过 5 波",
+              run: () => this.adminSkipWaves(5) },
+            { label: () => "打开药水商店",
+              run: () => { this.spawnShop(); } }
+        ];
+
+        const x = 160;
+        const w = 290;
+        const h = 38;
+        const gap = 44;
+        const top = 150;
+
+        const bg = this.add.rectangle(x, top + (items.length * gap) / 2 - 10, w + 20, items.length * gap + 50, 0x20232a, 0.85)
+            .setStrokeStyle(4, BOX_BORDER).setDepth(D).setInteractive();
+        objs.push(bg);
+
+        const labels = [];
+        items.forEach((it, i) => {
+            const btn = createButton(this, x, top + i * gap, w, h, it.label(), () => {
+                this.adminUsed = true;                 // 用了管理员功能，这一局不记统计
+                it.run();
+                labels.forEach((l, j) => l.setText(items[j].label()));
+            }, 18, D + 1);
+            labels.push(btn.text);
+            objs.push(btn.box, btn.text);
+        });
+    }
+
+    // 直接跳过 n 波：清掉场上的敌人，波数 +n，马上刷新一波
+    adminSkipWaves(n) {
+        this.enemies.getChildren().slice().forEach(e => e.destroy());
+        this.clearShop();
+        this.wave += n;
+        this.spawnWave();
+        this.updateUI();
+    }
+
+
+    // =========================
     // 8.5 暂停菜单（ESC）
     // =========================
 
@@ -2771,6 +2879,7 @@ class GameScene extends Phaser.Scene {
     finishRun() {
         if (this.runSaved) return null;
         this.runSaved = true;
+        if (this.adminUsed) return null;                 // 用了管理员功能：不记进统计
         return saveProgress(this, {
             wave: this.wave,
             kills: this.kills,
