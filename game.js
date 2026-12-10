@@ -245,7 +245,7 @@ const TEXT = {
         start: "Jugar", characters: "Personajes", settings: "Ajustes", quit: "Salir",
         select: "Elegir",
         music: "Música", sfx: "Efectos", back: "Volver",
-        help: "WASD / Flechas: mover    Clic izq.: ataque 1    Clic der.: ataque 2 (tajo de fuego)    1/2/3: pociones    Q: definitiva",
+        help: "WASD / Flechas: mover    Clic izq.: ataque 1    Clic der.: ataque 2 (tajo de fuego)    1/2/3: pociones    Q: ulti",
         ult: "Ulti", ultOn: "¡Forma mecha!", waveWord: "oleadas",
         loginRegister: "Acceder / Registro", login: "Acceder", register: "Registrarse", logout: "Cerrar sesión",
         email: "Correo", password: "Contraseña", loggedInAs: "Sesión iniciada: {email}",
