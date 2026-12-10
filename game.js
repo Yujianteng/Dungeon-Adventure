@@ -693,7 +693,7 @@ class MenuScene extends Phaser.Scene {
 const CHARACTERS = [
     {
         id: "liuying",
-        name: { zh: "流萤", en: "Firefly", es: "Luciérnaga" },   // 各语言的名字
+        name: { zh: "流萤", en: "Firefly", es: "Firefly" },   // 各语言的名字
         texture: "player",                                    // 用哪张精灵图
         file: "assets/player/player_spritesheet_with_attack.png",
         slash: "slash",                                       // 普通攻击的剑气特效
