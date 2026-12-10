@@ -1,15 +1,24 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>我的像素地牢游戏</title>
-    <link rel="stylesheet" href="style.css">
-</head>
-<body>
-    <div id="game"></div>
-    <!-- Phaser 通过 CDN 加载：打开游戏时需要联网；不需要安装额外软件。 -->
-    <script src="https://cdn.jsdelivr.net/npm/phaser@3.90.0/dist/phaser.min.js"></script>
-    <script src="game.js"></script>
-</body>
-</html>
+    <!DOCTYPE html>
+    <html lang="zh-CN">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>我的像素地牢游戏</title>
+        <link rel="stylesheet" href="style.css">
+    </head>
+    <body>
+        <div id="game"></div>
+        <!-- Phaser 通过 CDN 加载：打开游戏时需要联网；不需要安装额外软件。 -->
+        <!-- 加载 Phaser 游戏引擎 -->
+        <script src="https://cdn.jsdelivr.net/npm/phaser@3.90.0/dist/phaser.min.js"></script>
+
+        <!-- 加载 Supabase -->
+        <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+        <!-- 加载 Supabase 配置 -->
+        <script src="supabase.js"></script>
+
+        <!-- 加载游戏代码 -->
+        <script src="game.js"></script>
+    </body>
+    </html>
