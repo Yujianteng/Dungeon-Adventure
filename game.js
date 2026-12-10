@@ -1,3 +1,5 @@
+console.log("[Dungeon Adventure] game.js 版本：账号窗口");   // 在 F12 控制台里能看到这行，就说明加载的是新文件
+
 // =========================
 // 0. 公共 UI：字体、灰色长方形按钮
 // =========================
@@ -94,6 +96,27 @@ function makeDropTextures(scene) {
         g.generateTexture("heart", 11 * px, 10 * px);
         g.destroy();
     }
+}
+
+// 准心贴图：四根圆角短条，中间留空（28x28，和普通鼠标指针差不多大）
+// 深蓝灰色的条 + 一圈白边，这样在深色的地面上也看得清
+function makeCrosshairTexture(scene) {
+    if (scene.textures.exists("crosshair")) return;
+
+    const g = scene.make.graphics({ x: 0, y: 0, add: false });
+    // 四根条：[x, y, 宽, 高]
+    const bars = [
+        [12, 1, 4, 9],     // 上
+        [12, 18, 4, 9],    // 下
+        [1, 12, 9, 4],     // 左
+        [18, 12, 9, 4]     // 右
+    ];
+    g.fillStyle(0xffffff, 1);
+    bars.forEach(b => g.fillRoundedRect(b[0] - 1, b[1] - 1, b[2] + 2, b[3] + 2, 3));
+    g.fillStyle(0x4b5870, 1);
+    bars.forEach(b => g.fillRoundedRect(b[0], b[1], b[2], b[3], 2));
+    g.generateTexture("crosshair", 28, 28);
+    g.destroy();
 }
 
 // 右上角的金币显示（灰色长方形 + 金币图标 + 数字）
@@ -245,7 +268,7 @@ const TEXT = {
         start: "Jugar", characters: "Personajes", settings: "Ajustes", quit: "Salir",
         select: "Elegir",
         music: "Música", sfx: "Efectos", back: "Volver",
-        help: "WASD / Flechas: mover    Clic izq.: ataque 1    Clic der.: ataque 2 (tajo de fuego)    1/2/3: pociones    Q: ulti",
+        help: "WASD / Flechas: mover    Clic izq.: ataque 1    Clic der.: ataque 2 (tajo de fuego)    1/2/3: pociones    Q: definitiva",
         ult: "Ulti", ultOn: "¡Forma mecha!", waveWord: "oleadas",
         loginRegister: "Acceder / Registro", login: "Acceder", register: "Registrarse", logout: "Cerrar sesión",
         email: "Correo", password: "Contraseña", loggedInAs: "Sesión iniciada: {email}",
@@ -670,7 +693,7 @@ class MenuScene extends Phaser.Scene {
 const CHARACTERS = [
     {
         id: "liuying",
-        name: { zh: "流萤", en: "Firefly", es: "Firefly" },   // 各语言的名字
+        name: { zh: "流萤", en: "Firefly", es: "Luciérnaga" },   // 各语言的名字
         texture: "player",                                    // 用哪张精灵图
         file: "assets/player/player_spritesheet_with_attack.png",
         slash: "slash",                                       // 普通攻击的剑气特效
@@ -1291,9 +1314,10 @@ class GameScene extends Phaser.Scene {
             g.destroy();
         }
 
-        // 金币 / 爱心 / 药水贴图
+        // 金币 / 爱心 / 药水 / 准心贴图
         makeDropTextures(this);
         makePotionTextures(this);
+        makeCrosshairTexture(this);
 
         // ---------- 创建主角 ----------
         this.player = this.physics.add.sprite(640, 360, this.charDef.texture, 0);
@@ -1373,6 +1397,13 @@ class GameScene extends Phaser.Scene {
 
         // ESC：打开 / 关闭暂停菜单
         this.input.keyboard.on("keydown-ESC", () => this.togglePause());
+
+        // 准心：游戏中隐藏系统鼠标指针，换成准心图片跟着鼠标走
+        this.crosshair = this.add.image(0, 0, "crosshair").setDepth(1000).setVisible(false);
+        this.crosshairMode = null;
+        this.pointerMoved = false;                      // 鼠标动过之后才显示，避免一开始出现在左上角
+        this.input.on("pointermove", () => { this.pointerMoved = true; });
+        this.events.once("shutdown", () => this.input.setDefaultCursor("default"));   // 离开游戏时还原指针
 
         // 1 / 2 / 3：使用对应药水栏里的药水
         this.input.keyboard.on("keydown-ONE",   () => this.usePotion(0));
@@ -1547,6 +1578,8 @@ class GameScene extends Phaser.Scene {
 
     update(time, delta) {
 
+        this.updateCrosshair();
+
         if (this.gameOver || this.paused) return;
 
         this.gameTime += delta;
@@ -1613,6 +1646,25 @@ class GameScene extends Phaser.Scene {
         this.updateSkillHud();
         this.updateUltHud();
         this.updateDrops(delta);
+    }
+
+
+    // 准心：跟着鼠标走。暂停、死亡、或者鼠标放在按钮上的时候，显示回普通指针
+    updateCrosshair() {
+
+        const playing = !this.paused && !this.gameOver;
+
+        // 游戏中隐藏系统指针；暂停和死亡界面还原
+        if (playing !== this.crosshairMode) {
+            this.crosshairMode = playing;
+            this.input.setDefaultCursor(playing ? "none" : "default");
+        }
+
+        const pointer = this.input.activePointer;
+        const overUI = this.input.hitTestPointer(pointer).length > 0;
+
+        this.crosshair.setVisible(playing && this.pointerMoved && !overUI);
+        this.crosshair.setPosition(Math.round(pointer.x), Math.round(pointer.y));
     }
 
 
