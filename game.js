@@ -1,4 +1,4 @@
-console.log("[Dungeon Adventure] game.js 版本：账号窗口");   // 在 F12 控制台里能看到这行，就说明加载的是新文件
+console.log("[Dungeon Adventure] game.js 版本：管理员面板 + 准心 + 管理员");   // 在 F12 控制台里能看到这行，就说明加载的是新文件
 
 // =========================
 // 0. 公共 UI：字体、灰色长方形按钮
@@ -40,6 +40,7 @@ function createButton(scene, x, y, w, h, label, onClick, fontSize = 30, depth = 
     box.on("pointerup", () => {
         box.setScale(1);
         text.setScale(1);
+        AudioFX.sfx("click");
         onClick();
     });
     return { box, text };
@@ -190,6 +191,325 @@ function makePotionTextures(scene) {
 
 
 // =========================
+// 声音：音效和背景音乐
+// =========================
+// 所有声音都是用浏览器的 WebAudio 当场“合成”出来的，不需要任何音频文件，
+// 音量直接由设置页面里的“音乐”和“音效”两个滑条控制。
+
+const AudioFX = {
+
+    ctx: null,
+    musicMaster: null,      // 音乐总音量（设置里的“音乐”滑条）
+    musicDuck: null,        // 暂停时把音乐压低一点
+    sfxMaster: null,        // 音效总音量（设置里的“音效”滑条）
+    noiseBuf: null,
+    music: null,            // 正在播放的背景音乐
+    mode: null,             // "menu" / "game" / null
+    last: {},               // 每种音效上一次播放的时间（防止同时响太多次）
+
+    // 第一次进入任何场景时调用一次（重复调用没关系）
+    init(scene) {
+        if (this.ctx) return;
+        const ctx = scene.sound && scene.sound.context;
+        if (!ctx) return;                                  // 浏览器不支持声音：全部静音，游戏照常
+
+        this.ctx = ctx;
+        this.musicMaster = ctx.createGain();
+        this.musicDuck = ctx.createGain();
+        this.sfxMaster = ctx.createGain();
+        this.musicDuck.connect(this.musicMaster);
+        this.musicMaster.connect(ctx.destination);
+        this.sfxMaster.connect(ctx.destination);
+
+        // 白噪音（挥砍、火焰、鼓点都要用）
+        const buf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        this.noiseBuf = buf;
+
+        // 浏览器要求用户点一下页面才能出声
+        const resume = () => { if (ctx.state === "suspended") ctx.resume(); };
+        ["pointerdown", "keydown", "touchstart"].forEach(e => window.addEventListener(e, resume));
+
+        this.applyVolumes(scene.registry);
+    },
+
+    // 进入一个场景：确保初始化，并切换到对应的背景音乐（mode 为 null 就停掉）
+    enter(scene, mode) {
+        this.init(scene);
+        this.setMusic(mode);
+    },
+
+    // 把设置里的两个滑条（0~1）变成实际音量
+    applyVolumes(reg) {
+        if (!this.ctx) return;
+        const m = reg.has("musicVolume") ? reg.get("musicVolume") : 0.7;
+        const s = reg.has("sfxVolume") ? reg.get("sfxVolume") : 0.7;
+        const t = this.ctx.currentTime;
+        this.musicMaster.gain.setTargetAtTime(m * m * 0.9, t, 0.03);   // 平方：滑条手感更自然
+        this.sfxMaster.gain.setTargetAtTime(s * s, t, 0.03);
+    },
+
+    // 暂停时把音乐压低
+    setDuck(on) {
+        if (!this.ctx) return;
+        this.musicDuck.gain.setTargetAtTime(on ? 0.3 : 1, this.ctx.currentTime, 0.05);
+    },
+
+    // ---------- 基础：一个音、一团噪音 ----------
+
+    // o = { type, f, f2, dur, vol, at(延后几秒), t(绝对时间), bus, atk }
+    tone(o) {
+        const ctx = this.ctx;
+        const t = o.t !== undefined ? o.t : ctx.currentTime + (o.at || 0);
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = o.type || "square";
+        osc.frequency.setValueAtTime(o.f, t);
+        if (o.f2) osc.frequency.exponentialRampToValueAtTime(o.f2, t + o.dur);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(o.vol || 0.2, t + (o.atk || 0.005));
+        g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
+        osc.connect(g);
+        g.connect(o.bus || this.sfxMaster);
+        osc.start(t);
+        osc.stop(t + o.dur + 0.05);
+    },
+
+    // o = { dur, vol, type(滤波器), f, f2, q, at, t, bus, atk }
+    noise(o) {
+        const ctx = this.ctx;
+        const t = o.t !== undefined ? o.t : ctx.currentTime + (o.at || 0);
+        const src = ctx.createBufferSource();
+        src.buffer = this.noiseBuf;
+        src.loop = true;
+        const filter = ctx.createBiquadFilter();
+        filter.type = o.type || "bandpass";
+        filter.Q.value = o.q || 1;
+        filter.frequency.setValueAtTime(o.f, t);
+        if (o.f2) filter.frequency.exponentialRampToValueAtTime(o.f2, t + o.dur);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(o.vol || 0.2, t + (o.atk || 0.01));
+        g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
+        src.connect(filter);
+        filter.connect(g);
+        g.connect(o.bus || this.sfxMaster);
+        src.start(t, Math.random() * 0.5);
+        src.stop(t + o.dur + 0.05);
+    },
+
+    // ---------- 音效 ----------
+    // name：音效名字；arg：有些音效的额外参数（比如“精英怪死亡”、“机甲挥砍”）
+    sfx(name, arg) {
+        if (!this.ctx || this.ctx.state !== "running") return;
+
+        // 同一种音效太密的时候只响一次（比如一刀砍中好几只怪）
+        const gaps = { hit: 0.06, kill: 0.05, coin: 0.04, click: 0.05 };
+        const now = this.ctx.currentTime;
+        if (gaps[name] && now - (this.last[name] || -1) < gaps[name]) return;
+        this.last[name] = now;
+
+        const p = arg ? 0.7 : 1;      // 精英怪 / 机甲形态：声音更低沉
+
+        switch (name) {
+
+            case "swing1":            // 普通挥砍：一阵“嗖”，加上一点金属的亮声
+                this.noise({ type: "bandpass", f: 700 * p, f2: 2800 * p, q: 0.9, dur: 0.16, vol: 0.55 });
+                this.noise({ type: "highpass", f: 3500, f2: 1500, dur: 0.1, vol: 0.12, at: 0.03 });
+                this.tone({ type: "sine", f: 2200 * p, f2: 3400 * p, dur: 0.07, vol: 0.06 });
+                if (arg) this.tone({ type: "sawtooth", f: 140, f2: 70, dur: 0.18, vol: 0.12 });
+                break;
+
+            case "swing2":            // 火焰斩：更长的呼啸 + 火苗噼啪
+                this.noise({ type: "bandpass", f: 350 * p, f2: 1800 * p, q: 0.7, dur: 0.3, vol: 0.6 });
+                this.tone({ type: "sawtooth", f: 200 * p, f2: 480 * p, dur: 0.26, vol: 0.09 });
+                for (let i = 0; i < 6; i++) {
+                    this.noise({ type: "bandpass", f: 2500 + Math.random() * 2500, q: 3,
+                                 dur: 0.04, vol: 0.14, at: 0.04 + i * 0.045 });
+                }
+                break;
+
+            case "hit":               // 砍中敌人：闷响
+                this.tone({ type: "sine", f: 190, f2: 60, dur: 0.12, vol: 0.5 });
+                this.noise({ type: "lowpass", f: 1400, dur: 0.07, vol: 0.35 });
+                break;
+
+            case "kill":              // 敌人死亡：下滑的“啵”
+                this.tone({ type: "square", f: 420 * p, f2: 90 * p, dur: arg ? 0.3 : 0.18, vol: 0.2 });
+                this.noise({ type: "bandpass", f: 1600 * p, dur: 0.14, vol: 0.22 });
+                if (arg) this.tone({ type: "sine", f: 120, f2: 40, dur: 0.35, vol: 0.45 });
+                break;
+
+            case "coin":              // 捡金币
+                this.tone({ type: "square", f: 988, dur: 0.06, vol: 0.14 });
+                this.tone({ type: "square", f: 1319, dur: 0.16, vol: 0.14, at: 0.06 });
+                break;
+
+            case "heart":             // 捡爱心
+                [523, 659, 784].forEach((f, i) =>
+                    this.tone({ type: "triangle", f, dur: 0.12, vol: 0.28, at: i * 0.07 }));
+                break;
+
+            case "energy":            // 捡能量球
+                this.tone({ type: "sine", f: 600, f2: 1500, dur: 0.16, vol: 0.28 });
+                this.tone({ type: "triangle", f: 1800, dur: 0.1, vol: 0.12, at: 0.1 });
+                break;
+
+            case "hurt":              // 玩家受伤
+                this.tone({ type: "sawtooth", f: 170, f2: 55, dur: 0.28, vol: 0.4 });
+                this.noise({ type: "lowpass", f: 900, dur: 0.22, vol: 0.4 });
+                break;
+
+            case "buy":               // 买药水
+                [784, 1047, 1568].forEach((f, i) =>
+                    this.tone({ type: "square", f, dur: 0.1, vol: 0.13, at: i * 0.06 }));
+                break;
+
+            case "fail":              // 买不起 / 不能用：低沉的“嗡嗡”
+                this.tone({ type: "square", f: 180, dur: 0.1, vol: 0.14 });
+                this.tone({ type: "square", f: 150, dur: 0.14, vol: 0.14, at: 0.11 });
+                break;
+
+            case "potion":            // 喝药水：咕嘟咕嘟
+                for (let i = 0; i < 3; i++) {
+                    this.tone({ type: "sine", f: 400 + i * 80, f2: 800 + i * 100, dur: 0.07, vol: 0.28, at: i * 0.08 });
+                }
+                this.tone({ type: "triangle", f: 900, f2: 1500, dur: 0.2, vol: 0.12, at: 0.24 });
+                break;
+
+            case "shop":              // 商店出现：叮铃铃
+                [523, 659, 784, 1047].forEach((f, i) =>
+                    this.tone({ type: "triangle", f, dur: 0.22, vol: 0.24, at: i * 0.09 }));
+                break;
+
+            case "wave":              // 新一波开始：低沉的号角
+                this.tone({ type: "sawtooth", f: 110, f2: 147, dur: 0.35, vol: 0.14, atk: 0.04 });
+                this.tone({ type: "triangle", f: 220, f2: 294, dur: 0.35, vol: 0.16, atk: 0.04 });
+                break;
+
+            case "ult":               // 大招：变身
+                this.tone({ type: "sawtooth", f: 80, f2: 800, dur: 0.8, vol: 0.22, atk: 0.05 });
+                this.tone({ type: "square", f: 220, f2: 880, dur: 0.7, vol: 0.1, atk: 0.05 });
+                this.noise({ type: "highpass", f: 500, f2: 6000, dur: 0.75, vol: 0.3, atk: 0.1 });
+                [220, 330, 440, 660].forEach(f =>
+                    this.tone({ type: "triangle", f, dur: 0.6, vol: 0.16, at: 0.7 }));
+                this.noise({ type: "lowpass", f: 800, dur: 0.4, vol: 0.4, at: 0.7 });
+                break;
+
+            case "ultEnd":            // 变回来
+                this.tone({ type: "sawtooth", f: 600, f2: 100, dur: 0.5, vol: 0.18 });
+                this.noise({ type: "lowpass", f: 2000, f2: 200, dur: 0.5, vol: 0.2 });
+                break;
+
+            case "gameover":          // 失败：一路往下的四个音
+                [440, 349, 294, 220].forEach((f, i) =>
+                    this.tone({ type: "triangle", f, dur: 0.4, vol: 0.3, at: i * 0.28 }));
+                break;
+
+            case "click":             // 点按钮
+                this.tone({ type: "square", f: 1300, dur: 0.035, vol: 0.07 });
+                break;
+        }
+    },
+
+    // ---------- 背景音乐 ----------
+    // "menu"：只有贝斯、琶音和旋律，比较安静
+    // "game"：再加上鼓点，节奏感更强
+    setMusic(mode) {
+        if (!this.ctx || this.mode === mode) return;
+        this.stopMusic();
+        if (!mode) return;
+
+        this.mode = mode;
+        const bus = this.ctx.createGain();
+        bus.connect(this.musicDuck);
+        const m = { mode, bus, step: 0, next: this.ctx.currentTime + 0.1 };
+        // 提前 1.5 秒把音符排好，就算页面切到后台、定时器变慢也不会断
+        m.timer = setInterval(() => this.scheduleMusic(m), 200);
+        this.music = m;
+        this.scheduleMusic(m);
+    },
+
+    stopMusic() {
+        const m = this.music;
+        if (!m) { this.mode = null; return; }
+        clearInterval(m.timer);
+        m.bus.gain.setTargetAtTime(0, this.ctx.currentTime, 0.1);       // 淡出
+        setTimeout(() => m.bus.disconnect(), 1000);
+        this.music = null;
+        this.mode = null;
+    },
+
+    scheduleMusic(m) {
+        const STEP = 60 / 108 / 2;                    // 108 拍/分钟，每步 = 半拍
+        while (m.next < this.ctx.currentTime + 1.5) {
+            this.musicStep(m, m.step, m.next, STEP);
+            m.next += STEP;
+            m.step = (m.step + 1) % 64;               // 8 小节一循环
+        }
+    },
+
+    // 第 s 步（0~63）：每小节 8 步，每个和弦占 2 小节
+    musicStep(m, s, t, STEP) {
+        const bar = Math.floor(s / 8);
+        const i = s % 8;
+        const chord = Math.floor(bar / 2);            // 0 Am, 1 F, 2 C, 3 E
+        const game = m.mode === "game";
+
+        // 贝斯：根音和五度音
+        const ROOTS = [110, 87.31, 130.81, 82.41];
+        const FIFTHS = [164.81, 130.81, 196, 123.47];
+        const bassPattern = [0, null, 0, null, 1, null, 0, 1];
+        const b = bassPattern[i];
+        if (b !== null) {
+            this.tone({ type: "triangle", f: b === 0 ? ROOTS[chord] : FIFTHS[chord],
+                        dur: STEP * 1.6, vol: game ? 0.2 : 0.15, t, bus: m.bus });
+        }
+
+        // 琶音：和弦里的音上上下下
+        const CHORDS = [
+            [220, 261.63, 329.63, 440],
+            [174.61, 220, 261.63, 349.23],
+            [261.63, 329.63, 392, 523.25],
+            [164.81, 207.65, 246.94, 329.63]
+        ];
+        const arp = [0, 1, 2, 3, 2, 1, 2, 1][i];
+        this.tone({ type: "square", f: CHORDS[chord][arp], dur: STEP * 1.2,
+                    vol: game ? 0.035 : 0.03, t, bus: m.bus });
+
+        // 旋律：很简单的几个音
+        const MELODY = [
+            659.25, 0, 0, 523.25, 0, 440, 0, 0,        // Am
+            0, 0, 523.25, 587.33, 659.25, 0, 0, 0,
+            698.46, 0, 0, 523.25, 0, 440, 0, 0,        // F
+            0, 0, 523.25, 0, 440, 0, 0, 0,
+            783.99, 0, 0, 659.25, 0, 523.25, 0, 0,     // C
+            0, 0, 659.25, 783.99, 0, 659.25, 587.33, 0,
+            659.25, 0, 0, 493.88, 0, 415.3, 0, 0,      // E
+            0, 415.3, 493.88, 0, 659.25, 0, 0, 0
+        ];
+        if (MELODY[s]) {
+            this.tone({ type: "square", f: MELODY[s], dur: STEP * 2.5, vol: 0.045,
+                        atk: 0.01, t, bus: m.bus });
+        }
+
+        // 鼓（只在游戏里）
+        if (game) {
+            if (i === 0 || i === 4) {
+                this.tone({ type: "sine", f: 150, f2: 45, dur: 0.16, vol: 0.28, t, bus: m.bus });
+            }
+            if (i === 2 || i === 6) {
+                this.noise({ type: "bandpass", f: 1800, q: 0.8, dur: 0.12, vol: 0.12, t, bus: m.bus });
+                this.tone({ type: "triangle", f: 190, f2: 120, dur: 0.08, vol: 0.1, t, bus: m.bus });
+            }
+            this.noise({ type: "highpass", f: 7000, dur: 0.03, vol: i % 2 ? 0.05 : 0.03, t, bus: m.bus });
+        }
+    }
+};
+
+
+// =========================
 // 多语言
 // =========================
 
@@ -268,7 +588,7 @@ const TEXT = {
         start: "Jugar", characters: "Personajes", settings: "Ajustes", quit: "Salir",
         select: "Elegir",
         music: "Música", sfx: "Efectos", back: "Volver",
-        help: "WASD / Flechas: mover    Clic izq.: ataque 1    Clic der.: ataque 2 (tajo de fuego)    1/2/3: pociones    Q: ulti",
+        help: "WASD / Flechas: mover    Clic izq.: ataque 1    Clic der.: ataque 2 (tajo de fuego)    1/2/3: pociones    Q: definitiva",
         ult: "Ulti", ultOn: "¡Forma mecha!", waveWord: "oleadas",
         loginRegister: "Acceder / Registro", login: "Acceder", register: "Registrarse", logout: "Cerrar sesión",
         email: "Correo", password: "Contraseña", loggedInAs: "Sesión iniciada: {email}",
@@ -376,6 +696,10 @@ async function loadUser(scene) {
 
         // 管理员：admins 表里有自己这一行才是（表不存在或查询出错都当作不是）
         reg.set("isAdmin", !adm.error && !!adm.data);
+        console.log("[Dungeon Adventure] 管理员检查：",
+            adm.error ? "出错：" + adm.error.message
+                      : (adm.data ? "是管理员" : "不是管理员（admins 表里没有这个账号）"),
+            "账号 id：" + user.id);
 
         // 用户名：老账号可能还没有资料，补建一个
         let username = prof.data ? prof.data.username : null;
@@ -397,6 +721,7 @@ async function loadUser(scene) {
             }
             if (sett.data.music_volume !== undefined) reg.set("musicVolume", Number(sett.data.music_volume));
             if (sett.data.sfx_volume !== undefined)   reg.set("sfxVolume", Number(sett.data.sfx_volume));
+            AudioFX.applyVolumes(reg);
         }
 
         // 存档
@@ -531,6 +856,8 @@ class MenuScene extends Phaser.Scene {
 
         this.add.rectangle(640, 360, 1280, 720, 0x171923);
         this.add.rectangle(640, 360, 1180, 620, 0x303b35).setStrokeStyle(6, 0x1f2723);
+
+        AudioFX.enter(this, "menu");          // 主页面：安静的背景音乐
 
         // 游戏名字（唯一不在灰色长方形里的文字，字号最大）
         const title = this.add.text(640, 160, t(this, "title"), {
@@ -698,7 +1025,7 @@ class MenuScene extends Phaser.Scene {
 const CHARACTERS = [
     {
         id: "liuying",
-        name: { zh: "流萤", en: "Firefly", es: "Firefly" },   // 各语言的名字
+        name: { zh: "流萤", en: "Firefly", es: "Luciérnaga" },   // 各语言的名字
         texture: "player",                                    // 用哪张精灵图
         file: "assets/player/player_spritesheet_with_attack.png",
         slash: "slash",                                       // 普通攻击的剑气特效
@@ -743,6 +1070,7 @@ class CharacterScene extends Phaser.Scene {
 
     create() {
 
+        AudioFX.enter(this, "menu");
         if (!this.registry.has("selectedCharacter")) this.registry.set("selectedCharacter", 0);
         this.index = this.registry.get("selectedCharacter");
         if (!CHARACTERS[this.index]) this.index = 0;   // 以前选过已经删掉的角色时，回到第一个
@@ -807,6 +1135,7 @@ class AuthScene extends Phaser.Scene {
         this.events.once("shutdown", () => this.input.keyboard.enableGlobalCapture());
 
         this.busy = false;
+        AudioFX.enter(this, "menu");
 
         this.add.rectangle(640, 360, 1280, 720, 0x171923);
         this.add.rectangle(640, 360, 1180, 620, 0x303b35).setStrokeStyle(6, 0x1f2723);
@@ -992,6 +1321,8 @@ class SettingsScene extends Phaser.Scene {
         // 音量默认值，保存在游戏全局（以后接入音频时直接读取）
         if (!this.registry.has("musicVolume")) this.registry.set("musicVolume", 0.7);
         if (!this.registry.has("sfxVolume"))   this.registry.set("sfxVolume", 0.7);
+        AudioFX.enter(this, "menu");
+        AudioFX.applyVolumes(this.registry);
 
         this.add.rectangle(640, 360, 1280, 720, 0x171923);
         this.add.rectangle(640, 360, 1180, 620, 0x303b35).setStrokeStyle(6, 0x1f2723);
@@ -1089,6 +1420,7 @@ class SettingsScene extends Phaser.Scene {
             const x = Phaser.Math.Clamp(px, left, left + width);
             handle.x = x;
             this.registry.set(key, (x - left) / width);
+            AudioFX.applyVolumes(this.registry);   // 音量马上跟着变
             scheduleSettingsSave(this);          // 登录了的话，稍后同步到云端（拖动时不会每帧都发）
             refresh();
         };
@@ -1318,6 +1650,9 @@ class GameScene extends Phaser.Scene {
             g.generateTexture("enemy", 40, 40);
             g.destroy();
         }
+
+        // 游戏里：有鼓点的背景音乐
+        AudioFX.enter(this, "game");
 
         // 金币 / 爱心 / 药水 / 准心贴图
         makeDropTextures(this);
@@ -1783,12 +2118,16 @@ class GameScene extends Phaser.Scene {
         const mul = this.ultActive ? this.ultMul : 1;   // 机甲形态 x2
 
         this.spawnSlashFx();
+        AudioFX.sfx(fire ? "swing2" : "swing1", this.ultActive);   // 挥砍声（机甲形态更低沉）
         this.applyHit(dirName, fire, mul);
 
         // 机甲形态的攻击2 会砍两下：第二刀在特效后半段命中
         if (fire && this.ultActive) {
             this.time.delayedCall(230, () => {
-                if (!this.gameOver) this.applyHit(dirName, fire, mul);
+                if (!this.gameOver) {
+                    AudioFX.sfx("swing2", true);                   // 第二刀
+                    this.applyHit(dirName, fire, mul);
+                }
             });
         }
     }
@@ -1908,6 +2247,7 @@ class GameScene extends Phaser.Scene {
     damageEnemy(enemy, damage, ex, ey, dist, fire = false, burnDmg = this.burnDamage) {
 
         enemy.hp -= damage;
+        AudioFX.sfx("hit");
 
         // 击退
         const len = dist || 1;
@@ -1937,6 +2277,7 @@ class GameScene extends Phaser.Scene {
     killEnemy(enemy) {
 
         this.kills += 1;
+        AudioFX.sfx("kill", enemy.elite);
         this.spawnDrops(enemy.x, enemy.y, enemy.elite);   // 必须在 destroy 之前取坐标
         this.clearBurnFx(enemy);
         enemy.destroy();
@@ -2147,6 +2488,8 @@ class GameScene extends Phaser.Scene {
 
         if (this.gameOver || this.gameTime < drop.canPickAt) return;
 
+        AudioFX.sfx(drop.dropType === "energy" ? "energy" : (drop.dropType === "heart" ? "heart" : "coin"));
+
         if (drop.dropType === "energy") {
             this.ultEnergy = Math.min(this.ultCost, this.ultEnergy + 1);
             this.showDamageText(drop.x, drop.y - 20, "+1", "#8fd0ff");
@@ -2216,6 +2559,7 @@ class GameScene extends Phaser.Scene {
         next.box.setStrokeStyle(4, 0x9aa0ab);   // 浅灰色边框，在地面上看得清楚
         this.shopObjects.push(next.box, next.text);
 
+        AudioFX.sfx("shop");
         this.showDamageText(640, 180, t(this, "shopOpen"), "#ffe28a");
     }
 
@@ -2279,15 +2623,18 @@ class GameScene extends Phaser.Scene {
         const coins = this.registry.get("coins");
 
         if (coins < POTION_PRICE) {
+            AudioFX.sfx("fail");
             this.showDamageText(item.x, item.y - 34, t(this, "noCoins"), "#ff7788");
             return;
         }
         if (!this.addPotion(item.potionType)) {
+            AudioFX.sfx("fail");
             this.showDamageText(item.x, item.y - 34, t(this, "bagFull"), "#ff7788");
             return;
         }
 
         // 购买成功：药水和价格牌一起消失
+        AudioFX.sfx("buy");
         this.registry.set("coins", coins - POTION_PRICE);
         this.coinHud.refresh();
         this.showDamageText(item.x, item.y - 34, t(this, "spend", { n: POTION_PRICE }), "#ffe28a");
@@ -2330,6 +2677,7 @@ class GameScene extends Phaser.Scene {
         switch (slot.type) {
             case "red":
                 if (this.playerHP >= this.playerMaxHP) {
+                    AudioFX.sfx("fail");
                     this.showDamageText(px, py, t(this, "hpFull"), "#ff7788");
                     return;                       // 满血不消耗
                 }
@@ -2361,6 +2709,7 @@ class GameScene extends Phaser.Scene {
                 break;
         }
 
+        AudioFX.sfx("potion");
         slot.count -= 1;
         if (slot.count <= 0) this.potionSlots[i] = null;   // 用完变回空格
         this.updatePotionHud();
@@ -2424,6 +2773,7 @@ class GameScene extends Phaser.Scene {
     // =========================
 
     spawnWave() {
+        if (this.wave > 1) AudioFX.sfx("wave");
         // 从第 2 波开始，每波独立掷一次，掷中就比上一波多 1 个敌人
         // 概率：第 2 波 10%，第 3 波 11%，第 4 波 12%……最多 30%
         const addChance = Math.min(
@@ -2488,6 +2838,7 @@ class GameScene extends Phaser.Scene {
         if (this.admin && this.admin.god) return;        // 管理员：无敌
 
         this.playerHP -= 1;
+        AudioFX.sfx("hurt");
         this.invincibleUntil = now + 1000;
         this.updateUI();
         this.cameras.main.shake(120, 0.006);
@@ -2510,6 +2861,8 @@ class GameScene extends Phaser.Scene {
     }
 
     onGameOver() {
+        AudioFX.setMusic(null);              // 音乐停掉，放失败的音效
+        AudioFX.sfx("gameover");
 
         this.gameOver = true;
         this.player.body.setVelocity(0, 0);
@@ -2635,6 +2988,7 @@ class GameScene extends Phaser.Scene {
         this.ultEnergy = 0;                    // 能量用光
         this.setForm(this.ultDef);
 
+        AudioFX.sfx("ult");
         this.cameras.main.flash(250, 140, 255, 230);
         this.showDamageText(this.player.x, this.player.y - 50, t(this, "ultOn"), "#8ff5d6");
     }
@@ -2645,6 +2999,7 @@ class GameScene extends Phaser.Scene {
         if (this.admin && this.admin.infUlt) return;     // 管理员：大招不会结束
         this.ultWavesLeft -= 1;
         if (this.ultWavesLeft <= 0) {
+            AudioFX.sfx("ultEnd");
             this.ultActive = false;
             this.setForm(this.charDef);
         }
@@ -2830,6 +3185,7 @@ class GameScene extends Phaser.Scene {
     }
 
     pauseGame() {
+        AudioFX.setDuck(true);
 
         this.paused = true;
 
@@ -2858,6 +3214,7 @@ class GameScene extends Phaser.Scene {
     }
 
     resumeGame() {
+        AudioFX.setDuck(false);
 
         this.pauseObjects.forEach(o => o.destroy());
         this.pauseObjects = [];
@@ -2889,6 +3246,7 @@ class GameScene extends Phaser.Scene {
     }
 
     leaveToMenu() {
+        AudioFX.setDuck(false);
         this.finishRun();                // 中途从暂停菜单退出也要记
         this.unfreeze();
         this.paused = false;
