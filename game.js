@@ -2463,8 +2463,8 @@ class GameScene extends Phaser.Scene {
 
         this.drops.getChildren().forEach(d => {
             if (!d.active || this.gameTime < d.canPickAt) return;
-            // 满血时爱心不吸过来，留在地上以后再吃
-            if (d.dropType === "heart" && this.playerHP >= this.playerMaxHP) return;
+            // 满血时爱心平时不吸过来，留在地上以后再吃（商店出现时的全图吸取除外）
+            if (d.dropType === "heart" && this.playerHP >= this.playerMaxHP && !d.forceMagnet) return;
 
             const dist = Phaser.Math.Distance.Between(d.x, d.y, this.player.x, this.player.y);
             // forceMagnet = 被粉色药水吸的金币，不管多远都会飞过来
@@ -2488,17 +2488,24 @@ class GameScene extends Phaser.Scene {
 
         if (this.gameOver || this.gameTime < drop.canPickAt) return;
 
-        AudioFX.sfx(drop.dropType === "energy" ? "energy" : (drop.dropType === "heart" ? "heart" : "coin"));
-
         if (drop.dropType === "energy") {
+            AudioFX.sfx("energy");
             this.ultEnergy = Math.min(this.ultCost, this.ultEnergy + 1);
             this.showDamageText(drop.x, drop.y - 20, "+1", "#8fd0ff");
+
         } else if (drop.dropType === "heart") {
-            if (this.playerHP >= this.playerMaxHP) return;   // 满血不吃
-            this.playerHP += 1;
-            this.updateUI();
-            this.showDamageText(drop.x, drop.y - 20, "+1 ♥", "#ff7788");
+            const full = this.playerHP >= this.playerMaxHP;
+            // 满血时平时不吃，留在地上；但商店出现时被吸过来的（forceMagnet）不管是不是满血都会吃掉
+            if (full && !drop.forceMagnet) return;
+            if (!full) {
+                AudioFX.sfx("heart");
+                this.playerHP += 1;
+                this.updateUI();
+                this.showDamageText(drop.x, drop.y - 20, "+1 ♥", "#ff7788");
+            }
+
         } else {
+            AudioFX.sfx("coin");
             this.registry.set("coins", this.registry.get("coins") + 1);
             this.coinHud.refresh();
             this.showDamageText(drop.x, drop.y - 20, "+1", "#ffe28a");
@@ -2558,6 +2565,9 @@ class GameScene extends Phaser.Scene {
         const next = createButton(this, 640, 470, 300, 64, t(this, "nextWave"), () => this.nextWaveFromShop(), 28, 5);
         next.box.setStrokeStyle(4, 0x9aa0ab);   // 浅灰色边框，在地面上看得清楚
         this.shopObjects.push(next.box, next.text);
+
+        // 商店出现时：地上所有掉落物（金币、爱心、能量）都飞过来
+        this.drops.getChildren().forEach(d => { d.forceMagnet = true; });
 
         AudioFX.sfx("shop");
         this.showDamageText(640, 180, t(this, "shopOpen"), "#ffe28a");
