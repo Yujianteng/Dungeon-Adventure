@@ -1031,7 +1031,10 @@ const CHARACTERS = [
         slash: "slash",                                       // 普通攻击的剑气特效
         slashFile: "assets/effects/slash_spritesheet.png",
         frame: 0,                                             // 正面图用第几帧
-        ult: "mech"                                           // 大招：变成机甲（填 ULT_FORMS 里的 id）
+        ult: "mech",                                          // 大招：变成机甲（填 ULT_FORMS 里的 id）
+        cutin: "assets/ult/firefly_ult_cutin.png",            // 放大招时的画面（1280x400）
+        cutinTop: "assets/ult/firefly_ult_pop_top.png",       // 从横幅上面伸出去的部分（头顶）
+        cutinBottom: "assets/ult/firefly_ult_pop_bottom.png"  // 从横幅下面伸出去的部分（翅膀）
     }
 ];
 
@@ -1515,6 +1518,17 @@ class GameScene extends Phaser.Scene {
             );
         }
 
+        // 放大招时中间那条画面
+        if (this.charDef.cutin && !this.textures.exists("ultcutin")) {
+            this.load.image("ultcutin", this.charDef.cutin);
+        }
+        if (this.charDef.cutinTop && !this.textures.exists("ultpoptop")) {
+            this.load.image("ultpoptop", this.charDef.cutinTop);
+        }
+        if (this.charDef.cutinBottom && !this.textures.exists("ultpopbot")) {
+            this.load.image("ultpopbot", this.charDef.cutinBottom);
+        }
+
         // 大招形态（例如流萤 -> 机甲骑士）：精灵图和剑气也要提前加载
         this.ultDef = this.charDef.ult
             ? ULT_FORMS.find(c => c.id === this.charDef.ult)
@@ -1597,6 +1611,7 @@ class GameScene extends Phaser.Scene {
         this.paused = false;           // 是否处于暂停菜单
         this.pauseObjects = [];        // 暂停菜单里的界面元素
         this.runSaved = false;         // 这一局的数据是不是已经存过了
+        this.cutscene = false;         // 正在播放大招动画（这时候整个游戏是静止的）
         this.wave = 1;
         this.enemyCount = 3;           // 第 1 波 3 个敌人
         this.enemyAddChance = 0.1;     // 第 2 波：10% 的概率比上一波多 1 个敌人
@@ -2993,14 +3008,110 @@ class GameScene extends Phaser.Scene {
         if (this.gameOver || this.paused || !this.hasUlt) return;
         if (this.ultActive || this.ultEnergy < this.ultCost) return;
 
-        this.ultActive = true;
-        this.ultWavesLeft = this.ultWaves;
-        this.ultEnergy = 0;                    // 能量用光
-        this.setForm(this.ultDef);
-
+        this.ultEnergy = 0;                    // 能量用光（先扣掉，动画里不能再按第二次）
         AudioFX.sfx("ult");
-        this.cameras.main.flash(250, 140, 255, 230);
-        this.showDamageText(this.player.x, this.player.y - 50, t(this, "ultOn"), "#8ff5d6");
+
+        // 先播大招动画（游戏静止），播完才变身
+        this.playUltCutin(() => {
+            this.ultActive = true;
+            this.ultWavesLeft = this.ultWaves;
+            this.setForm(this.ultDef);
+
+            this.cameras.main.flash(250, 140, 255, 230);
+            this.showDamageText(this.player.x, this.player.y - 50, t(this, "ultOn"), "#8ff5d6");
+        });
+    }
+
+    // 大招动画（约 2.5 秒）：
+    //   整个游戏画面变灰变暗并静止，中间展开一条横幅，立绘从右边滑进来，
+    //   停一会儿，再淡出。结束后调用 done()
+    playUltCutin(done) {
+
+        // 没有立绘文件的话，直接跳过动画
+        if (!this.textures.exists("ultcutin")) { done(); return; }
+
+        // ---- 冻结游戏：怪物、角色、动画、计时器都停住 ----
+        this.paused = true;
+        this.cutscene = true;
+        this.physics.pause();
+        this.anims.pauseAll();
+        this.time.paused = true;
+        AudioFX.setDuck(true);
+
+        const D = 300;                                   // 比游戏里所有东西都高
+        const objs = [];
+        const BAND_Y = 350;                              // 横幅中心（上面留一条、下面留一条游戏画面）
+
+        // 灰色罩子：让游戏画面“有一点灰”
+        const overlay = this.add.rectangle(640, 360, 1280, 720, 0x6b6f78, 0).setDepth(D);
+        objs.push(overlay);
+
+        // 横幅背景（从一条线展开）
+        const band = this.add.rectangle(640, BAND_Y, 1280, 400, 0x0e1f1c).setDepth(D + 1).setScale(1, 0);
+        objs.push(band);
+
+        // 立绘（1280x400，刚好填满横幅）
+        const art = this.add.image(640 + 260, BAND_Y, "ultcutin").setDepth(D + 2).setAlpha(0);
+        objs.push(art);
+        const arts = [art];                              // 跟着立绘一起滑动、淡出的所有图层
+
+        // 伸出横幅外面的部分：头顶从上边伸出去，翅膀从下边伸出去
+        // （两张图的宽度和立绘一样，只是上下边接在横幅的上下边上，所以一起移动就能严丝合缝）
+        // 层级比青绿色的边更高，看起来就像是从框里“走出来”了
+        if (this.textures.exists("ultpoptop")) {
+            const pop = this.add.image(640 + 260, BAND_Y - 200 - 28, "ultpoptop").setDepth(D + 5).setAlpha(0);
+            objs.push(pop); arts.push(pop);
+        }
+        if (this.textures.exists("ultpopbot")) {
+            const pop = this.add.image(640 + 260, BAND_Y + 200 + 50.5, "ultpopbot").setDepth(D + 5).setAlpha(0);
+            objs.push(pop); arts.push(pop);
+        }
+
+        // 上下两条青绿色的边
+        const lineTop = this.add.rectangle(640, BAND_Y - 200, 1280, 6, 0x8ff5d6).setDepth(D + 3).setScale(0, 1);
+        const lineBot = this.add.rectangle(640, BAND_Y + 200, 1280, 6, 0x8ff5d6).setDepth(D + 3).setScale(0, 1);
+        objs.push(lineTop, lineBot);
+
+        // 一道斜着扫过横幅的白光（用遮罩限制在横幅里面）
+        const sweep = this.add.rectangle(-200, BAND_Y, 110, 520, 0xffffff, 0.55)
+            .setDepth(D + 4).setAngle(16);
+        const maskShape = this.make.graphics({ x: 0, y: 0, add: false });
+        maskShape.fillStyle(0xffffff).fillRect(0, BAND_Y - 200, 1280, 400);
+        const mask = maskShape.createGeometryMask();
+        sweep.setMask(mask);
+        objs.push(sweep);
+
+        // ---- 时间线（毫秒）----
+        // 0~250：变灰、横幅展开    150~600：立绘滑入    600~2150：缓缓向左飘
+        // 450~1000：白光扫过        2150~2450：整体淡出，然后结束
+        this.tweens.add({ targets: overlay, fillAlpha: 0.55, duration: 250 });
+        this.tweens.add({ targets: band, scaleY: 1, duration: 250, ease: "Cubic.Out" });
+        this.tweens.add({ targets: [lineTop, lineBot], scaleX: 1, duration: 300, ease: "Cubic.Out" });
+        this.tweens.add({ targets: arts, x: 640, alpha: 1, delay: 150, duration: 450, ease: "Cubic.Out" });
+        this.tweens.add({ targets: arts, x: 600, delay: 600, duration: 1550, ease: "Linear" });
+        this.tweens.add({ targets: sweep, x: 1500, delay: 450, duration: 550, ease: "Sine.InOut" });
+
+        this.tweens.add({
+            targets: [overlay, band, ...arts, lineTop, lineBot],
+            alpha: 0,
+            delay: 2150,
+            duration: 300,
+            onComplete: () => {
+                objs.forEach(o => o.destroy());
+                mask.destroy();
+                maskShape.destroy();
+
+                // ---- 解冻 ----
+                this.physics.resume();
+                this.anims.resumeAll();
+                this.time.paused = false;
+                this.paused = false;
+                this.cutscene = false;
+                AudioFX.setDuck(false);
+
+                done();
+            }
+        });
     }
 
     // 每打完一波调用一次：数满 3 波就变回来
@@ -3186,7 +3297,7 @@ class GameScene extends Phaser.Scene {
     // =========================
 
     togglePause() {
-        if (this.gameOver) return;      // 死亡界面不响应 ESC
+        if (this.gameOver || this.cutscene) return;      // 死亡界面、大招动画时不响应 ESC
         if (this.paused) {
             this.resumeGame();
         } else {
