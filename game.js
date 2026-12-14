@@ -1039,11 +1039,11 @@ const CHARACTERS = [
         // 会动的立绘：静态底图 + 两块 8 帧循环的动画（披风和丝带 / 头发和围巾）
         // 这几张图缺了的话，会自动改用上面那张完整的静态图
         cutinAnim: {
-            base: "assets/ult/firefly_ult_base.png",
+            base: "assets/ulti/firefly_ult_base.png",
             frames: 8, fps: 8,
             parts: [
-                { key: "ultcloth", sheet: "assets/ult/firefly_ult_cloth.png", x: 340, frameWidth: 400, frameHeight: 557 },
-                { key: "ulthair",  sheet: "assets/ult/firefly_ult_hair.png",  x: 740, frameWidth: 540, frameHeight: 557 }
+                { key: "ultcloth", sheet: "assets/ulti/firefly_ult_cloth.png", x: 340, frameWidth: 400, frameHeight: 557 },
+                { key: "ulthair",  sheet: "assets/ulti/firefly_ult_hair.png",  x: 740, frameWidth: 540, frameHeight: 557 }
             ]
         }
     }
