@@ -588,7 +588,7 @@ const TEXT = {
         start: "Jugar", characters: "Personajes", settings: "Ajustes", quit: "Salir",
         select: "Elegir",
         music: "Música", sfx: "Efectos", back: "Volver",
-        help: "WASD / Flechas: mover    Clic izq.: ataque 1    Clic der.: ataque 2 (tajo de fuego)    1/2/3: pociones    Q: ulti",
+        help: "WASD / Flechas: mover    Clic izq.: ataque 1    Clic der.: ataque 2 (tajo de fuego)    1/2/3: pociones    Q: definitiva",
         ult: "Ulti", ultOn: "¡Forma mecha!", waveWord: "oleadas",
         loginRegister: "Acceder / Registro", login: "Acceder", register: "Registrarse", logout: "Cerrar sesión",
         email: "Correo", password: "Contraseña", loggedInAs: "Sesión iniciada: {email}",
@@ -1025,16 +1025,17 @@ class MenuScene extends Phaser.Scene {
 const CHARACTERS = [
     {
         id: "liuying",
-        name: { zh: "流萤", en: "Firefly", es: "Firefly" },   // 各语言的名字
+        name: { zh: "流萤", en: "Firefly", es: "Luciérnaga" },   // 各语言的名字
         texture: "player",                                    // 用哪张精灵图
         file: "assets/player/player_spritesheet_with_attack.png",
         slash: "slash",                                       // 普通攻击的剑气特效
         slashFile: "assets/effects/slash_spritesheet.png",
         frame: 0,                                             // 正面图用第几帧
         ult: "mech",                                          // 大招：变成机甲（填 ULT_FORMS 里的 id）
-        cutin: "assets/ult/firefly_ult_cutin.png",            // 放大招时的画面（1280x400）
-        cutinTop: "assets/ult/firefly_ult_pop_top.png",       // 从横幅上面伸出去的部分（头顶）
-        cutinBottom: "assets/ult/firefly_ult_pop_bottom.png"  // 从横幅下面伸出去的部分（翅膀）
+        // 放大招时的画面：一张 1280 宽的图。中间 400 高的部分是横幅里的画，
+        // 上下多出来的透明部分就是“伸出横幅外面”的头顶和翅膀
+        cutin: "assets/ult/firefly_ult.png",
+        cutinBandTop: 56                                      // 横幅从图片的第几行开始（上面多出来的高度）
     }
 ];
 
@@ -1522,12 +1523,7 @@ class GameScene extends Phaser.Scene {
         if (this.charDef.cutin && !this.textures.exists("ultcutin")) {
             this.load.image("ultcutin", this.charDef.cutin);
         }
-        if (this.charDef.cutinTop && !this.textures.exists("ultpoptop")) {
-            this.load.image("ultpoptop", this.charDef.cutinTop);
-        }
-        if (this.charDef.cutinBottom && !this.textures.exists("ultpopbot")) {
-            this.load.image("ultpopbot", this.charDef.cutinBottom);
-        }
+
 
         // 大招形态（例如流萤 -> 机甲骑士）：精灵图和剑气也要提前加载
         this.ultDef = this.charDef.ult
@@ -3050,31 +3046,23 @@ class GameScene extends Phaser.Scene {
         const band = this.add.rectangle(640, BAND_Y, 1280, 400, 0x0e1f1c).setDepth(D + 1).setScale(1, 0);
         objs.push(band);
 
-        // 立绘（1280x400，刚好填满横幅）
-        const art = this.add.image(640 + 260, BAND_Y, "ultcutin").setDepth(D + 2).setAlpha(0);
+        // 立绘：一张图，横幅那一段对准横幅，上下多出来的透明部分会伸到横幅外面
+        // 以后想把立绘换成会动的动画，只要把这里换成 sprite + 动画就行
+        const artTex = this.textures.get("ultcutin").getSourceImage();
+        const bandTop = this.charDef.cutinBandTop || 0;
+        const artY = (BAND_Y - 200) - bandTop + artTex.height / 2;
+        const art = this.add.image(640 + 260, artY, "ultcutin").setDepth(D + 5).setAlpha(0);
         objs.push(art);
-        const arts = [art];                              // 跟着立绘一起滑动、淡出的所有图层
-
-        // 伸出横幅外面的部分：头顶从上边伸出去，翅膀从下边伸出去
-        // （两张图的宽度和立绘一样，只是上下边接在横幅的上下边上，所以一起移动就能严丝合缝）
-        // 层级比青绿色的边更高，看起来就像是从框里“走出来”了
-        if (this.textures.exists("ultpoptop")) {
-            const pop = this.add.image(640 + 260, BAND_Y - 200 - 28, "ultpoptop").setDepth(D + 5).setAlpha(0);
-            objs.push(pop); arts.push(pop);
-        }
-        if (this.textures.exists("ultpopbot")) {
-            const pop = this.add.image(640 + 260, BAND_Y + 200 + 50.5, "ultpopbot").setDepth(D + 5).setAlpha(0);
-            objs.push(pop); arts.push(pop);
-        }
+        const arts = [art];                              // 跟着立绘一起滑动、淡出的图层
 
         // 上下两条青绿色的边
-        const lineTop = this.add.rectangle(640, BAND_Y - 200, 1280, 6, 0x8ff5d6).setDepth(D + 3).setScale(0, 1);
-        const lineBot = this.add.rectangle(640, BAND_Y + 200, 1280, 6, 0x8ff5d6).setDepth(D + 3).setScale(0, 1);
+        const lineTop = this.add.rectangle(640, BAND_Y - 203, 1280, 6, 0x8ff5d6).setDepth(D + 3).setScale(0, 1);
+        const lineBot = this.add.rectangle(640, BAND_Y + 203, 1280, 6, 0x8ff5d6).setDepth(D + 3).setScale(0, 1);
         objs.push(lineTop, lineBot);
 
         // 一道斜着扫过横幅的白光（用遮罩限制在横幅里面）
         const sweep = this.add.rectangle(-200, BAND_Y, 110, 520, 0xffffff, 0.55)
-            .setDepth(D + 4).setAngle(16);
+            .setDepth(D + 6).setAngle(16);       // 在立绘上面，但被遮罩限制在横幅里面
         const maskShape = this.make.graphics({ x: 0, y: 0, add: false });
         maskShape.fillStyle(0xffffff).fillRect(0, BAND_Y - 200, 1280, 400);
         const mask = maskShape.createGeometryMask();
