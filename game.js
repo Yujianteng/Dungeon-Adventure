@@ -1034,7 +1034,7 @@ const CHARACTERS = [
         ult: "mech",                                          // 大招：变成机甲（填 ULT_FORMS 里的 id）
         // 放大招时的画面：一张 1280 宽的图。中间 400 高的部分是横幅里的画，
         // 上下多出来的透明部分就是“伸出横幅外面”的头顶和翅膀
-        cutin: "assets/ult/firefly_ult.png",
+        cutin: "assets/ulti/firefly_ult.png",
         cutinBandTop: 56                                      // 横幅从图片的第几行开始（上面多出来的高度）
     }
 ];
