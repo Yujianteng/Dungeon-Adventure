@@ -1034,8 +1034,18 @@ const CHARACTERS = [
         ult: "mech",                                          // 大招：变成机甲（填 ULT_FORMS 里的 id）
         // 放大招时的画面：一张 1280 宽的图。中间 400 高的部分是横幅里的画，
         // 上下多出来的透明部分就是“伸出横幅外面”的头顶和翅膀
-        cutin: "assets/ulti/firefly_ult_clean.png",
-        cutinBandTop: 56                                      // 横幅从图片的第几行开始（上面多出来的高度）
+        cutin: "assets/ult/firefly_ult.png",
+        cutinBandTop: 56,                                     // 横幅从图片的第几行开始（上面多出来的高度）
+        // 会动的立绘：静态底图 + 两块 8 帧循环的动画（披风和丝带 / 头发和围巾）
+        // 这几张图缺了的话，会自动改用上面那张完整的静态图
+        cutinAnim: {
+            base: "assets/ult/firefly_ult_base.png",
+            frames: 8, fps: 8,
+            parts: [
+                { key: "ultcloth", sheet: "assets/ult/firefly_ult_cloth.png", x: 340, frameWidth: 400, frameHeight: 557 },
+                { key: "ulthair",  sheet: "assets/ult/firefly_ult_hair.png",  x: 740, frameWidth: 540, frameHeight: 557 }
+            ]
+        }
     }
 ];
 
@@ -1523,6 +1533,27 @@ class GameScene extends Phaser.Scene {
         if (this.charDef.cutin && !this.textures.exists("ultcutin")) {
             this.load.image("ultcutin", this.charDef.cutin);
         }
+        const ca = this.charDef.cutinAnim;
+        if (ca && !this.textures.exists("ultbase")) {
+            this.load.image("ultbase", ca.base);
+            ca.parts.forEach(pt => {
+                this.load.spritesheet(pt.key, pt.sheet, { frameWidth: pt.frameWidth, frameHeight: pt.frameHeight });
+            });
+        }
+
+        // 如果你把文件夹建成了 ulti 而不是 ult，就自动换成 assets/ulti/ 再试一次
+        this.load.on("loaderror", (file) => {
+            const ultKeys = ["ultcutin", "ultbase"].concat(ca ? ca.parts.map(pt => pt.key) : []);
+            if (!ultKeys.includes(file.key) || !file.url || !file.url.includes("assets/ult/")) return;
+            const alt = file.url.replace("assets/ult/", "assets/ulti/");
+            console.warn("[大招动画] 找不到 " + file.url + "，改试：" + alt);
+            if (file.key === "ultcutin" || file.key === "ultbase") {
+                this.load.image(file.key, alt);
+            } else {
+                const pt = ca.parts.find(q => q.key === file.key);
+                this.load.spritesheet(file.key, alt, { frameWidth: pt.frameWidth, frameHeight: pt.frameHeight });
+            }
+        });
 
 
         // 大招形态（例如流萤 -> 机甲骑士）：精灵图和剑气也要提前加载
@@ -3024,7 +3055,12 @@ class GameScene extends Phaser.Scene {
     playUltCutin(done) {
 
         // 没有立绘文件的话，直接跳过动画
-        if (!this.textures.exists("ultcutin")) { done(); return; }
+        if (!this.textures.exists("ultcutin")) {
+            console.warn("[Dungeon Adventure] 找不到大招画面，已跳过动画：请确认 " +
+                (this.charDef.cutin || "assets/ult/firefly_ult.png") + " 已经上传");
+            done();
+            return;
+        }
 
         // ---- 冻结游戏：怪物、角色、动画、计时器都停住 ----
         this.paused = true;
@@ -3051,7 +3087,34 @@ class GameScene extends Phaser.Scene {
         const artTex = this.textures.get("ultcutin").getSourceImage();
         const bandTop = this.charDef.cutinBandTop || 0;
         const artY = (BAND_Y - 200) - bandTop + artTex.height / 2;
-        const art = this.add.image(640 + 260, artY, "ultcutin").setDepth(D + 5).setAlpha(0);
+        // 一开始整张图在屏幕右边外面，等一下从右往左滑进来
+        let art;
+        let loopTween = null;
+        const ca = this.charDef.cutinAnim;
+        const animReady = ca && this.textures.exists("ultbase") &&
+            ca.parts.every(pt => this.textures.exists(pt.key));
+
+        if (animReady) {
+            // 会动的版本：静态底图 + 披风/丝带那块 + 头发/围巾那块，装进同一个容器里一起滑动
+            const baseImg = this.add.image(0, 0, "ultbase");
+            const sprites = ca.parts.map(pt =>
+                this.add.sprite(pt.x + pt.frameWidth / 2 - 640, 0, pt.key, 0));
+            art = this.add.container(640 + 1280, artY, [baseImg, ...sprites]).setDepth(D + 5);
+
+            // 游戏冻结时全局动画是暂停的，所以这里用一个计数器自己换帧（两块用同一个计数器，节奏一致）
+            loopTween = this.tweens.addCounter({
+                from: 0,
+                to: ca.frames,
+                duration: ca.frames / ca.fps * 1000,
+                repeat: -1,
+                onUpdate: (tw) => {
+                    const f = Math.min(ca.frames - 1, Math.floor(tw.getValue()));
+                    sprites.forEach(sp => sp.setFrame(f));
+                }
+            });
+        } else {
+            art = this.add.image(640 + 1280, artY, "ultcutin").setDepth(D + 5);   // 没有动画素材：静态图
+        }
         objs.push(art);
         const arts = [art];                              // 跟着立绘一起滑动、淡出的图层
 
@@ -3070,21 +3133,39 @@ class GameScene extends Phaser.Scene {
         objs.push(sweep);
 
         // ---- 时间线（毫秒）----
-        // 0~250：变灰、横幅展开    150~600：立绘滑入    600~2150：缓缓向左飘
-        // 450~1000：白光扫过        2150~2450：整体淡出，然后结束
+        const SLIDE_IN = 450;        // 立绘从屏幕右边滑进来，正好占满屏幕宽度
+        const HOLD = 2400;           // 停在屏幕中间不动（想要 2 秒就改小，3 秒就改大）
+        const SLIDE_OUT = 450;       // 再从屏幕左边滑出去
+        const IN_AT = 100;           // 立绘开始滑进来的时间
+        const OUT_AT = IN_AT + SLIDE_IN + HOLD;     // 立绘开始滑出去的时间
+
+        // 0~250：游戏画面变灰，横幅从一条线展开
         this.tweens.add({ targets: overlay, fillAlpha: 0.55, duration: 250 });
         this.tweens.add({ targets: band, scaleY: 1, duration: 250, ease: "Cubic.Out" });
         this.tweens.add({ targets: [lineTop, lineBot], scaleX: 1, duration: 300, ease: "Cubic.Out" });
-        this.tweens.add({ targets: arts, x: 640, alpha: 1, delay: 150, duration: 450, ease: "Cubic.Out" });
-        this.tweens.add({ targets: arts, x: 600, delay: 600, duration: 1550, ease: "Linear" });
-        this.tweens.add({ targets: sweep, x: 1500, delay: 450, duration: 550, ease: "Sine.InOut" });
 
+        // 从右往左滑进来（刚好占满屏幕）
+        this.tweens.add({ targets: arts, x: 640, delay: IN_AT, duration: SLIDE_IN, ease: "Cubic.Out" });
+        // 停住的时候，一道白光扫过横幅
+        this.tweens.add({ targets: sweep, x: 1500, delay: IN_AT + SLIDE_IN + 150, duration: 600, ease: "Sine.InOut" });
+
+        // 滑出去的同时，灰色罩子和横幅一起淡出
         this.tweens.add({
-            targets: [overlay, band, ...arts, lineTop, lineBot],
+            targets: [overlay, band, lineTop, lineBot],
             alpha: 0,
-            delay: 2150,
-            duration: 300,
+            delay: OUT_AT + SLIDE_OUT - 250,
+            duration: 250
+        });
+
+        // 往左滑出屏幕，滑完就结束
+        this.tweens.add({
+            targets: arts,
+            x: -640,
+            delay: OUT_AT,
+            duration: SLIDE_OUT,
+            ease: "Cubic.In",
             onComplete: () => {
+                if (loopTween) loopTween.stop();
                 objs.forEach(o => o.destroy());
                 mask.destroy();
                 maskShape.destroy();
