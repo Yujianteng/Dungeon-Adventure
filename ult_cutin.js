@@ -16,7 +16,7 @@
 // 图片的候选路径，按顺序试，哪个能加载就用哪个。
 // 建议用 firefly_ult_clean.png（已经把白底抠成透明，放进横幅里不会有一块白色）
 const ULT_CUTIN_FILES = [
-    "assets/ulti/firefly_ult_clean.png",
+    "assets/ulti/firefly_ult.png",
 ];
 
 const ULT_CUTIN_SLIDE_MS = 450;     // 滑进来 / 滑出去各用多少毫秒
