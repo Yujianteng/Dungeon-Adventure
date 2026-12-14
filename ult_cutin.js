@@ -42,7 +42,7 @@ const ULT_CUTIN_HOLD_MS = 2500;     // 铺满画面后停留多久（2~3 秒之�
             const msgs = {
                 zh: "⚠ 找不到大招图片：请确认图片在 " + ULT_CUTIN_FILE,
                 en: "⚠ Ult picture not found: expected at " + ULT_CUTIN_FILE,
-                es: "⚠ No se encuentra la imagen de la definitiva: " + ULT_CUTIN_FILE
+                es: "⚠ No se encuentra la imagen de la ulti: " + ULT_CUTIN_FILE
             };
             const lang = (typeof getLang === "function") ? getLang(this) : "zh";
             this.add.text(20, 560, msgs[lang] || msgs.zh, {
