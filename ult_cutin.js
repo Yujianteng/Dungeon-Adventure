@@ -11,7 +11,7 @@
 // 不需要修改 game.js（它会在加载时给 GameScene 加上这些功能）。
 // =========================
 
-const ULT_CUTIN_FILE = "assets/effects/firefly_ult_clean.png";   // ← 你那张画的路径（用我抠掉白底的那张）
+const ULT_CUTIN_FILE = "assets/ulti/firefly_ult.png";   // ← 你那张画的路径（用我抠掉白底的那张）
 const ULT_CUTIN_SLIDE_MS = 450;     // 滑进来 / 滑出去各用多少毫秒
 const ULT_CUTIN_HOLD_MS = 2500;     // 铺满画面后停留多久（2~3 秒之间随便调）
 
